@@ -1,0 +1,267 @@
+#+title: AST to ANF in OCaml
+#+date: <2026-12-30 Wed>
+#+bibliography: refs.bib
+#+cite_export: csl
+
+ANF (A-normal form) is an intermediate representation in which every intermediate result is given a name. The standard algorithm for producing it comes from Flanagan et al.'s [[https://www.cs.tufts.edu/~nr/cs257/archive/cormac-flanagan/anormal.pdf][/The Essence of Compiling with Continuations/]], while a more accessible account is given in [[https://matt.might.net/articles/a-normalization/][Matt Might's blog post]]. Both versions are written in Lisp dialects, where the source and target programs share one representation.
+
+I'm working on a compiler for a toy ML-style language with a typed AST, and I've given the ANF a datatype of its own so that I might use the types as a specification, and rely on OCaml's typechecker for a correctness guarantee. I expected that I would be finished with the conversion rather quickly, but found myself quite stuck for a few days, and didn't manage to get much out of the Lisp code of Might or Flanagan et al. (given my parenthetical illiteracy). What I eventually arrived at turned out to be very close to the original algorithm, to the point that there is a near isomorphism between my functions and the originals, so it seems that the essence of it reached me somehow. This post documents my implementation in a language made for mortals (e.g. camels (it's OCaml)), enriched with finer-grained explanations than those I've found elsewhere.
+
+
+
+** The Language
+
+Our programming language is really only a slice of a language:
+
+#+begin_src ebnf
+expr = atom
+     | "let" ident "=" expr "in" expr
+     | "fun" ident ident+ "=" expr "end" expr
+     | "if" expr "then" expr "else" expr
+     | expr expr
+     | expr binop expr
+     | uop expr
+
+binop = "+" | "-" | "*" | "/" | ">" | ">=" | "<" | "<="
+
+uop = "!" | "-"
+
+atom = int | bool | ident | "()"
+#+end_src
+
+
+
+And so the ANF grammar is similarly slim:
+
+#+begin_src ebnf
+expr  = "return" cexpr
+      | "let" ident "=" cexpr "in" expr
+      | "fun" ident ident+ "=" expr "end" expr
+
+cexpr = atom
+      | atom atom+
+      | atom binop atom
+      | uop atom
+      | "if" atom "then" expr "else" expr
+
+binop = "+" | "-" | "*" | "/" | ">" | ">=" | "<" | "<="
+
+uop = "!" | "-"
+
+atom  = int | bool | ident | "()"
+#+end_src
+
+
+I direct the reader to Matt Might's blog post[cite:@might-anf] for the intuition behind ANF, but the short of it is that operands must be atoms: variables or constants. Anything more complex has to be bound to a name with a =let= first (=fun= being a special case of =let=). So function arguments, operands of a binop or uop, and the condition of an if are all atoms.
+
+The branches of an =if= are the exception. They stay as full expressions, since only one of them should be evaluated, and lifting their contents out would evaluate both.
+
+Here are the OCaml datatypes for each:
+
+*** =Typecheck.typed_expr=
+#+begin_src ocaml
+type typed_expr = {expr: expr; ty: monotype}
+
+and expr =
+  | EInt of int
+  | EBool of bool
+  | EVar of string
+  | ELet of string * typed_expr * typed_expr
+  | EFun of func * typed_expr
+  | EApp of typed_expr * typed_expr
+  | EBinOp of binop * typed_expr * typed_expr
+  | EUOp of uop * typed_expr
+  | EIf of {cond: typed_expr; then_: typed_expr; else_: typed_expr}
+  | EUnit
+
+
+and func = {name: string; params: (string * monotype) list; body: typed_expr}
+#+end_src
+
+
+*** =ANF.expr=
+#+begin_src ocaml
+type var = {name: string; ty: monotype}
+
+type atom = Int of int | Bool of bool | Unit | Var of var
+
+type cexpr =
+  | CAtom of atom
+  | CApp of atom * atom list (* atom is func, atom list is list of args *)
+  | CIf of atom * expr * expr
+  | CBinOp of binop * atom * atom
+  | CUOp of uop * atom
+
+and func = {fn: var; params: var list; body: expr}
+
+and expr = Return of cexpr | Let of var * cexpr * expr | Fun of func * expr
+#+end_src
+
+** Preliminaries
+
+Before passing our typed AST to the normaliser we perform a resolution pass which gives unique names to variables. This matters because floating a =let= outwards widens its scope, so it could otherwise capture a variable of the same name.
+
+After type inference, an elaboration pass also applies the resulting substitution exhaustively to the AST.
+
+** Atomics
+
+Our pure atomic cases are nice and simple:
+
+#+begin_src ocaml
+let rec normalise (e : typed_expr) : expr =
+  normalise_cexpr (fun c -> Return c) e
+
+and normalise_cexpr (wrap : cexpr -> expr) : typed_expr -> expr =
+ fun {expr; ty} ->
+  match expr with
+  | EInt i ->
+      wrap (CAtom (Int i))
+  | EBool b ->
+      wrap (CAtom (Bool b))
+  | EVar n ->
+      wrap (CAtom (Var {name= n; ty}))
+  | EUnit ->
+      wrap (CAtom Unit)
+  ...
+#+end_src
+
+=wrap= is a continuation: given the =cexpr= this expression reduces to, it builds the rest of the program around it. For example, in the case that we have an expression consisting of a single integer, we immediately reach =EInt i=, wrap =CAtom (Int i)= in a =Return= node, and call it a day.
+
+** =expr=
+
+Complexity begins to arise on reaching the =ELet= case:
+#+begin_src ocaml
+| ELet (name, e1, e2) ->
+#+end_src
+In the case that we have matched a shallow =let=, our transformation is simple; e.g., consider the following:
+#+begin_src ocaml
+ELet (n, EBinOp('+', EInt 1, EInt 2), EUOp('-', EVar n))
+#+end_src
+In such a case, we can straightforwardly translate to:
+#+begin_src ocaml
+Let (n, CBinOp('+', Int 1, Int 2), Return(CUOp('-', Var n)))
+#+end_src
+But if we were to have =let= expressions which nest in the =e1= position of the =let=, that is, where we expect a =cexpr=, we are in a bind. Here, we must make use of the associativity of nested =let= expressions in order to flatten our representation:
+
+#+begin_src ocaml
+| ELet (name, e1, e2) ->
+      normalise_cexpr
+        (fun c -> Let ({name; ty= e1.ty}, c, normalise_cexpr wrap e2))
+        e1
+...
+#+end_src
+
+Here, we recurse on =e1= until we find a cexpr, at which point we finally reconstruct the =let= such that our variable is now bound to this cexpr (=c=). If we find another =let=, we float it outwards, preserving its binding, and continue into its body, reassociating in order to flatten the nesting. In this way, the following:
+#+begin_src ocaml
+ELet (n,
+  ELet (m, EBinOp ('+', EInt 1, EInt 2),
+    EBinOp ('*', EVar m, EInt 3)),
+  EUOp ('-', EVar n))
+  #+end_src
+
+... becomes:
+#+begin_src ocaml
+Let (m, CBinOp ('+', Int 1, Int 2),
+  Let (n, CBinOp ('*', Var m, Int 3),
+    Return (CUOp ('-', Var n))))
+#+end_src
+
+Note that no =let= appears on the rhs of another.
+
+The next case is much simpler:
+
+#+begin_src ocaml
+  | EFun ({name; params; body}, e) ->
+      let ty =
+        List.fold_right (fun (_, p_ty) acc -> func_t p_ty acc) params body.ty
+      in
+      let params =
+        List.map (fun (p_name, p_ty) -> {name= p_name; ty= p_ty}) params
+      in
+      Fun
+        ({fn= {name; ty}; params; body= normalise body}, normalise_cexpr wrap e)
+#+end_src
+The =ty= and =params= bindings are just bookkeeping. Our AST stores the types of the parameters and body separately, so we assemble them into a single function type, and we turn the parameter tuples into records.
+
+In the =Fun= constructor, we call the top-level normalise function on =body= in order to produce an expression ending in =Return=, and we call =normalise_cexpr= on =e=, which is the rest of the expression (in which the defined function =name= is in scope), passing it the current =wrap= function so that we carry through the construction of whatever expression we arrived from. We don't pass =wrap= to =body=, since the body is returned to the function's caller, rather than being used here.
+
+** =cexpr=
+
+Complexity returns as we reach the =cexpr= cases. Their operands are each full =typed_expr= in the AST, and so could be anything, but here they must all be atoms. This is where I spent longest scratching my head.
+
+We begin with the function application case:
+
+#+begin_src ocaml
+  | EApp (e1, e2) ->
+      let f, args = spine [e2] e1 in
+      normalise_atom
+        (fun c -> normalise_atoms (fun d -> wrap (CApp (c, d))) args)
+        f
+#+end_src
+
+In order to retrieve atomic arguments for our =CApp= constructor, we must somehow atomise =expr= and =cexpr= by floating out their non-atomic constituents. In service of this, we introduce three new functions:
+
+#+begin_src ocaml
+let rec spine args f =
+  match f.expr with EApp (f, arg) -> spine (arg :: args) f | _ -> (f, args)
+#+end_src
+
+=spine= simply flattens the curried argument representation of the AST into a list of arguments, thus, if you'll permit some gruesomeness, extracting the function's spine.
+
+#+begin_src ocaml
+and normalise_atom (wrap : atom -> expr) (e : typed_expr) : expr =
+  normalise_cexpr
+    (function
+      | CAtom a ->
+          wrap a
+      | c ->
+          let v = {name= fresh_name (); ty= e.ty} in
+          Let (v, c, wrap (Var v)) )
+    e
+#+end_src
+
+=normalise_atom= will do the obvious thing on reaching an atom, wrapping it in the constructor matching the needs of whatever expression we started from. Otherwise, it will create a fresh =let= binding, whose body is that same wrapping applied to a new variable =v=. In this way, we normalise to an atom by simply taking the non-atomic part we have, binding it to a name in a =let= expression, and using that name in the place at which we need an atom.
+
+#+begin_src ocaml
+and normalise_atoms k = function
+  | [] ->
+      k []
+      (* k is a closure, so on hitting emptylist it'll have accumulated atoms to wrap *)
+  | x :: xs ->
+      normalise_atom (fun c -> normalise_atoms (fun d -> k (c :: d)) xs) x
+#+end_src
+
+
+=normalise_atoms= normalises each expression in a list to an atom, using the continuation =k= as an accumulator: at each step we build a new closure that captures the latest atom, so that on reaching the empty list, =k= holds all of them, in order.
+
+Putting it together:
+#+begin_src ocaml
+EApp (EApp (f, EApp (g, x)), EBinOp ('+', y, EInt 1))
+(* ... becomes ... *)
+Let (v1, CApp (g, [x]),
+  Let (v2, CBinOp ('+', y, Int 1),
+    Return (CApp (f, [v1; v2]))))
+#+end_src
+
+
+=EBinOp= and =EUOp= follow the same pattern: normalise each operand to an atom, then pass the result to =wrap=. =EIf= treats its condition the same way, but each branch gets a fresh =normalise=. Passing =wrap= to both instead would copy the rest of the program into each branch, which can blow up the code size exponentially [cite:@flanagan1993 p. 246].
+
+#+begin_src ocaml
+  | EBinOp (op, e1, e2) ->
+      normalise_atom
+        (fun c -> normalise_atom (fun d -> wrap (CBinOp (op, c, d))) e2)
+        e1
+  | EUOp (op, e) ->
+      normalise_atom (fun c -> wrap (CUOp (op, c))) e
+  | EIf {cond= c; then_= t; else_= e} ->
+      normalise_atom (fun c -> wrap (CIf (c, normalise t, normalise e))) c
+#+end_src
+
+
+** Code
+
+Source code available at [cite:@soup].
+
+** References
+
+#+print_bibliography:
