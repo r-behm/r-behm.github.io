@@ -8,3 +8,10 @@ pre code { font-size: inherit; background: none; color: inherit; padding: 0; bor
 
 nav { display: flex; justify-content: space-between; margin-bottom: 2rem; }
 nav a { color: #1e3a5f; font-weight: 600; text-decoration: none; }
+.note {
+  border-left: 3px solid #6b8cae;
+  background: rgba(107, 140, 174, 0.12);
+  padding: 0.6em 1em;
+  margin: 1.2em 0;
+}
+.note p { margin: 0; }
