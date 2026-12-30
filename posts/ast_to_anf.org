@@ -5,10 +5,13 @@
 
 ANF (A-normal form) is an intermediate representation in which every intermediate result is given a name. The standard algorithm for producing it comes from Flanagan et al.'s [[https://www.cs.tufts.edu/~nr/cs257/archive/cormac-flanagan/anormal.pdf][/The Essence of Compiling with Continuations/]], while a more accessible account is given in [[https://matt.might.net/articles/a-normalization/][Matt Might's blog post]].
 
-Both versions are written in Lisp dialects, where the source and target programs share one representation. I'm working on a compiler for a toy ML-style language with a typed AST, and I've given the ANF a datatype of its own so that I might use the types as a specification, and so rely on OCaml's typechecker for assurance that the output is well-formed. I.e., my normaliser can't do something like accidentally leave a non-atomic expression in the operand position, because operands are required to be of type atom.
+Both versions are written in Lisp dialects, where the source and target programs share one representation. I'm working on a compiler for a toy ML-style language with a typed AST, and I've given the ANF a datatype of its own so that I might use the types as a specification, and so rely on OCaml's typechecker for assurance that the output is well-formed. For example, my normaliser can't do something like accidentally leave a non-atomic expression in the operand position, because operands are required to be of type =atom=.
 
-I expected to finish the conversion rather quickly, but found myself stuck for a few days, and didn't manage to get much out of the Lisp code (given my parenthetical illiteracy). What I eventually arrived at turned out to be very close to the original algorithm, to the point that there is a near isomorphism between my functions and the originals, so it seems that the essence of it reached me somehow. This post documents my implementation in a language made for mortals (e.g. camels (it's OCaml)), enriched with finer-grained explanations than those I've found elsewhere.
+I expected to finish the conversion rather quickly, but found myself stuck for a few days, and didn't manage to follow the Lisp code very well (given my parenthetical illiteracy). After a few bad attempts, I eventually reached something very close to the original algorithm, to the point that there is a near isomorphism between my functions and the originals, so it seems that the essence of it reached me somehow. This post documents my implementation in a language made for mortals (e.g. camels (it's ()Caml)), enriched with finer-grained explanations than those I've found elsewhere.
 
+#+begin_note
+To be clear, I contribute nothing new in terms of algorithm design; my code is simply a reimplementation in OCaml. I think I also borrowed the idea of representing the ANF as a datatype from OCaml's own Flambda IR, though it's perhaps an obvious one.
+#+end_note
 
 ** The Language
 
@@ -60,7 +63,9 @@ I direct the reader to Matt Might's blog post[cite:@might-anf] for the intuition
 
 The branches of an =if= are the exception. They stay as full expressions, since only one of them should be evaluated, and lifting their contents out would evaluate both.
 
-Here are the OCaml datatypes for each:
+We might like to use ANF because it brings us a bit closer to a sequence of instructions. At the level of abstract syntax, figuring out the order of evaluation depends on knowing the intended meaning of each language construct, while ANF makes the order explicit by flattening nested expressions into a series of =let= expressions. This also makes it a nicer surface on which to perform optimisations, as we are left with a simpler tree structure, and hence patterns are easier to detect. For example, we can spot a repeated computation by finding two =let= bindings with the same rhs.
+
+Here are the OCaml datatypes for typed AST and ANF:
 
 *** =Typecheck.typed_expr=
 #+begin_src ocaml
@@ -105,7 +110,7 @@ and expr = Return of cexpr | Let of var * cexpr * expr | Fun of func * expr
 
 By this point, type inference has run and its substitution has been applied throughout the AST, so the types we copy into the ANF expression are final.
 
-Before passing our typed AST to the normaliser we perform a resolution pass which gives unique names to variables. This matters because floating a =let= outwards widens its scope, so it could otherwise capture a variable of the same name.
+Before passing our typed AST to the normaliser we perform a resolution pass which gives unique names to variables. This is important because floating a =let= outwards widens its scope, so it could otherwise capture a variable of the same name.
 
 
 ** Atomics
@@ -130,7 +135,7 @@ and normalise_cexpr (wrap : cexpr -> expr) : typed_expr -> expr =
   ...
 #+end_src
 
-=wrap= is a continuation: given the =cexpr= this expression normalises to, it builds the rest of the program around it. For example, in the case that we have an expression consisting of a single integer, we immediately reach =EInt i=, wrap =CAtom (Int i)= in a =Return= node, and call it a day.
+=wrap= is a continuation: given the =cexpr= this expression normalises to, it builds the rest of the expression around it. For example, in the case that we have an expression consisting of a single integer, we immediately reach =EInt i=, wrap =CAtom (Int i)= in a =Return= node, and call it a day.
 
 ** =expr=
 
@@ -166,7 +171,7 @@ But if we were to have =let= expressions which nest in the =e1= position of the 
 ...
 #+end_src
 
-Here, we recurse on =e1= until we find a cexpr, at which point we finally reconstruct the =let= such that our variable is now bound to this cexpr (=c=). If we find another =let=, we float it outwards, preserving its binding, and continue into its body, reassociating in order to flatten the nesting. In other words, we use a continuation to hold onto the structure we require (here, a =Let= constructor) as we dive further into =e1=. In this way, the following:
+Here, we recurse on =e1= until we find a =cexpr=, at which point we finally reconstruct the =let= such that our variable is now bound to this =cexpr= (=c=). If we find another =let=, we float it outwards, preserving its binding, and continue into its body, reassociating in order to flatten the nesting. In other words, we use a continuation to hold onto the structure we require (here, a =Let= constructor) as we dive further into =e1=. In this way, the following:
 #+begin_src ocaml
 let n = let m = 1 + 2 in m * 3 in -n
 (* parses to *)
@@ -184,7 +189,7 @@ Let (m, CBinOp ('+', Int 1, Int 2),
 #+end_src
 
 
-Note that no let appears directly on the rhs of another.
+Note that no =let= appears directly on the rhs of another.
 
 Also of note is that we can quite easily construct an incorrect conversion that typechecks here: writing =normalise e2= instead of =normalise_cexpr wrap e2= produces an expression of type =expr=, but throws away the continuation we are carrying along. Avoiding this situation with a more complex datatype seems possible (some kind of GADT?), but I'm not all that clever.
 
@@ -208,11 +213,11 @@ The next case is much simpler:
 
 The =ty= and =params= bindings are just bookkeeping. Our AST stores the types of the parameters and body separately, so we assemble them into a single function type, and we turn the parameter tuples into records.
 
-In the =Fun= constructor, we call the top-level normalise function on =body=, producing an expression ending in =Return=. We then call =normalise_cexpr= on =e=, which is the rest of the expression (in which the defined function =name= is in scope), passing it the current =wrap= function so that we carry through the construction of whatever expression we arrived from. We don't pass =wrap= to =body=, since the body is returned to the function's caller, rather than being used here.
+In the =Fun= constructor, we call the top-level =normalise= function on =body=, producing an expression ending in =Return=. We then call =normalise_cexpr= on =e=, which is the rest of the expression, passing it the current =wrap= function so that we carry through the construction of whatever expression we arrived from. We don't pass =wrap= to =body=, since the body is returned to the function's caller, rather than being used here.
 
 ** =cexpr=
 
-Complexity returns as we reach the =cexpr= cases. Their operands are each full =typed_expr= in the AST, and so could be anything, but here they must all be atoms. This is where I spent longest scratching my head.
+Complexity returns as we reach the =cexpr= cases. Their operands are each full =typed_expr= in the AST, and so could be anything, but here they must all be atoms. This is where I spent longest scratching my head, as it required a better understanding of continuations than I had so far developed.
 
 We begin with the function application case:
 
@@ -231,7 +236,7 @@ let rec spine args f =
   match f.expr with EApp (f, arg) -> spine (arg :: args) f | _ -> (f, args)
 #+end_src
 
-=spine= simply flattens the curried argument representation of the AST into a list of arguments, thus, if you'll permit some gruesomeness, extracting the function's spine.
+=spine= simply flattens the curried argument representation of the AST into a list of arguments (alongside the function head). I borrowed this idea from =strip_comb= in the Isabelle/ML codebase.
 
 #+begin_src ocaml
 and normalise_atom (wrap : atom -> expr) (e : typed_expr) : expr =
@@ -311,9 +316,14 @@ in
 return f_1(3, 8)
 #+end_src
 
+** Concluding Remarks
+
+Overall, this was much more painful than I had anticipated, but I'm glad to have finally =wrap=-ped my head around continuations; perhaps papers on algebraic effects will now register as more than fancy expositions of =goto= schemes. Next I'm working on lowering my ANF-ified AST to a CFG, which I hope will be a more straightforward task.
+
 ** Code
 
-Source code is available [[https://github.com/r-behm/liml][here]].
+The normaliser is in [[https://github.com/r-behm/liml/blob/3a956f6c640348d3637c4fc2a4405beaa8d59152/lib/anf.ml][=anf.ml=]], and the rest of the compiler-in-progress is [[https://github.com/r-behm/liml][here]].
+
 ** References
 
 #+print_bibliography:

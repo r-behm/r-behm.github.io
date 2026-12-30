@@ -207,19 +207,20 @@
 <h2>Table of Contents</h2>
 <div id="text-table-of-contents" role="doc-toc">
 <ul>
-<li><a href="#orgdab5f82">1. The Language</a>
+<li><a href="#org97ec7a7">1. The Language</a>
 <ul>
-<li><a href="#orgeda5196">1.1. <code>Typecheck.typed_expr</code></a></li>
-<li><a href="#org18a12f4">1.2. <code>ANF.expr</code></a></li>
+<li><a href="#orgce66aa4">1.1. <code>Typecheck.typed_expr</code></a></li>
+<li><a href="#org1e299e0">1.2. <code>ANF.expr</code></a></li>
 </ul>
 </li>
-<li><a href="#org12feee7">2. Preliminaries</a></li>
-<li><a href="#orgff1cea1">3. Atomics</a></li>
-<li><a href="#org3189c44">4. <code>expr</code></a></li>
-<li><a href="#orgb5d677e">5. <code>cexpr</code></a></li>
-<li><a href="#org2fc46e4">6. Output</a></li>
-<li><a href="#orgebfbabe">7. Code</a></li>
-<li><a href="#orgac90418">8. References</a></li>
+<li><a href="#org34cf7d9">2. Preliminaries</a></li>
+<li><a href="#org92b4d60">3. Atomics</a></li>
+<li><a href="#orge6d2dc6">4. <code>expr</code></a></li>
+<li><a href="#org1b9dcc1">5. <code>cexpr</code></a></li>
+<li><a href="#orgdca676c">6. Output</a></li>
+<li><a href="#org9e9ebda">7. Concluding Remarks</a></li>
+<li><a href="#org503c9f5">8. Code</a></li>
+<li><a href="#org85f4468">9. References</a></li>
 </ul>
 </div>
 </div>
@@ -228,14 +229,21 @@ ANF (A-normal form) is an intermediate representation in which every intermediat
 </p>
 
 <p>
-Both versions are written in Lisp dialects, where the source and target programs share one representation. I&rsquo;m working on a compiler for a toy ML-style language with a typed AST, and I&rsquo;ve given the ANF a datatype of its own so that I might use the types as a specification, and so rely on OCaml&rsquo;s typechecker for assurance that the output is well-formed. I.e., my normaliser can&rsquo;t do something like accidentally leave a non-atomic expression in the operand position, because operands are required to be of type atom.
+Both versions are written in Lisp dialects, where the source and target programs share one representation. I&rsquo;m working on a compiler for a toy ML-style language with a typed AST, and I&rsquo;ve given the ANF a datatype of its own so that I might use the types as a specification, and so rely on OCaml&rsquo;s typechecker for assurance that the output is well-formed. For example, my normaliser can&rsquo;t do something like accidentally leave a non-atomic expression in the operand position, because operands are required to be of type <code>atom</code>.
 </p>
 
 <p>
-I expected to finish the conversion rather quickly, but found myself stuck for a few days, and didn&rsquo;t manage to get much out of the Lisp code (given my parenthetical illiteracy). What I eventually arrived at turned out to be very close to the original algorithm, to the point that there is a near isomorphism between my functions and the originals, so it seems that the essence of it reached me somehow. This post documents my implementation in a language made for mortals (e.g. camels (it&rsquo;s OCaml)), enriched with finer-grained explanations than those I&rsquo;ve found elsewhere.
+I expected to finish the conversion rather quickly, but found myself stuck for a few days, and didn&rsquo;t manage to follow the Lisp code very well (given my parenthetical illiteracy). After a few bad attempts, I eventually reached something very close to the original algorithm, to the point that there is a near isomorphism between my functions and the originals, so it seems that the essence of it reached me somehow. This post documents my implementation in a language made for mortals (e.g. camels (it&rsquo;s ()Caml)), enriched with finer-grained explanations than those I&rsquo;ve found elsewhere.
 </p>
-<div id="outline-container-orgdab5f82" class="outline-2">
-<h2 id="orgdab5f82"><span class="section-number-2">1.</span> The Language</h2>
+
+<div class="note" id="orge40495d">
+<p>
+To be clear, I contribute nothing new in terms of algorithm design; my code is simply a reimplementation in OCaml. I think I also borrowed the idea of representing the ANF as a datatype from OCaml&rsquo;s own Flambda IR, though it&rsquo;s perhaps an obvious one.
+</p>
+
+</div>
+<div id="outline-container-org97ec7a7" class="outline-2">
+<h2 id="org97ec7a7"><span class="section-number-2">1.</span> The Language</h2>
 <div class="outline-text-2" id="text-1">
 <p>
 Our programming language is really only a slice of a language:
@@ -259,7 +267,7 @@ atom = int | bool | ident | "()"
 </code></pre>
 </div>
 
-<div class="note" id="orgb8aab9d">
+<div class="note" id="org9f969c3">
 <p>
 I&rsquo;ve left out operator precedence, which is the concern of the parser.
 </p>
@@ -299,11 +307,15 @@ The branches of an <code>if</code> are the exception. They stay as full expressi
 </p>
 
 <p>
-Here are the OCaml datatypes for each:
+We might like to use ANF because it brings us a bit closer to a sequence of instructions. At the level of abstract syntax, figuring out the order of evaluation depends on knowing the intended meaning of each language construct, while ANF makes the order explicit by flattening nested expressions into a series of <code>let</code> expressions. This also makes it a nicer surface on which to perform optimisations, as we are left with a simpler tree structure, and hence patterns are easier to detect. For example, we can spot a repeated computation by finding two <code>let</code> bindings with the same rhs.
+</p>
+
+<p>
+Here are the OCaml datatypes for typed AST and ANF:
 </p>
 </div>
-<div id="outline-container-orgeda5196" class="outline-3">
-<h3 id="orgeda5196"><span class="section-number-3">1.1.</span> <code>Typecheck.typed_expr</code></h3>
+<div id="outline-container-orgce66aa4" class="outline-3">
+<h3 id="orgce66aa4"><span class="section-number-3">1.1.</span> <code>Typecheck.typed_expr</code></h3>
 <div class="outline-text-3" id="text-1-1">
 <div class="org-src-container">
 <pre class="src src-ocaml"><code><span style="color: #f5deb3; font-weight: bold;">type</span> <span style="color: #f9e2af;">typed_expr</span> = {expr: expr; ty: monotype}
@@ -326,8 +338,8 @@ Here are the OCaml datatypes for each:
 </div>
 </div>
 </div>
-<div id="outline-container-org18a12f4" class="outline-3">
-<h3 id="org18a12f4"><span class="section-number-3">1.2.</span> <code>ANF.expr</code></h3>
+<div id="outline-container-org1e299e0" class="outline-3">
+<h3 id="org1e299e0"><span class="section-number-3">1.2.</span> <code>ANF.expr</code></h3>
 <div class="outline-text-3" id="text-1-2">
 <div class="org-src-container">
 <pre class="src src-ocaml"><code><span style="color: #f5deb3; font-weight: bold;">type</span> <span style="color: #f9e2af;">var</span> = {name: string; ty: monotype}
@@ -349,20 +361,20 @@ Here are the OCaml datatypes for each:
 </div>
 </div>
 </div>
-<div id="outline-container-org12feee7" class="outline-2">
-<h2 id="org12feee7"><span class="section-number-2">2.</span> Preliminaries</h2>
+<div id="outline-container-org34cf7d9" class="outline-2">
+<h2 id="org34cf7d9"><span class="section-number-2">2.</span> Preliminaries</h2>
 <div class="outline-text-2" id="text-2">
 <p>
 By this point, type inference has run and its substitution has been applied throughout the AST, so the types we copy into the ANF expression are final.
 </p>
 
 <p>
-Before passing our typed AST to the normaliser we perform a resolution pass which gives unique names to variables. This matters because floating a <code>let</code> outwards widens its scope, so it could otherwise capture a variable of the same name.
+Before passing our typed AST to the normaliser we perform a resolution pass which gives unique names to variables. This is important because floating a <code>let</code> outwards widens its scope, so it could otherwise capture a variable of the same name.
 </p>
 </div>
 </div>
-<div id="outline-container-orgff1cea1" class="outline-2">
-<h2 id="orgff1cea1"><span class="section-number-2">3.</span> Atomics</h2>
+<div id="outline-container-org92b4d60" class="outline-2">
+<h2 id="org92b4d60"><span class="section-number-2">3.</span> Atomics</h2>
 <div class="outline-text-2" id="text-3">
 <p>
 Our pure atomic cases are nice and simple:
@@ -388,12 +400,12 @@ Our pure atomic cases are nice and simple:
 </div>
 
 <p>
-<code>wrap</code> is a continuation: given the <code>cexpr</code> this expression normalises to, it builds the rest of the program around it. For example, in the case that we have an expression consisting of a single integer, we immediately reach <code>EInt i</code>, wrap <code>CAtom (Int i)</code> in a <code>Return</code> node, and call it a day.
+<code>wrap</code> is a continuation: given the <code>cexpr</code> this expression normalises to, it builds the rest of the expression around it. For example, in the case that we have an expression consisting of a single integer, we immediately reach <code>EInt i</code>, wrap <code>CAtom (Int i)</code> in a <code>Return</code> node, and call it a day.
 </p>
 </div>
 </div>
-<div id="outline-container-org3189c44" class="outline-2">
-<h2 id="org3189c44"><span class="section-number-2">4.</span> <code>expr</code></h2>
+<div id="outline-container-orge6d2dc6" class="outline-2">
+<h2 id="orge6d2dc6"><span class="section-number-2">4.</span> <code>expr</code></h2>
 <div class="outline-text-2" id="text-4">
 <p>
 Complexity begins to arise on reaching the <code>ELet</code> case:
@@ -415,7 +427,7 @@ If we have matched a shallow <code>let</code>, our transformation is simple; e.g
 </code></pre>
 </div>
 
-<div class="note" id="org14b1544">
+<div class="note" id="org5a3a5ad">
 <p>
 This is a bit noisy, so I&rsquo;ll erase types from the ASTs in further examples
 </p>
@@ -443,7 +455,7 @@ But if we were to have <code>let</code> expressions which nest in the <code>e1</
 </div>
 
 <p>
-Here, we recurse on <code>e1</code> until we find a cexpr, at which point we finally reconstruct the <code>let</code> such that our variable is now bound to this cexpr (<code>c</code>). If we find another <code>let</code>, we float it outwards, preserving its binding, and continue into its body, reassociating in order to flatten the nesting. In other words, we use a continuation to hold onto the structure we require (here, a <code>Let</code> constructor) as we dive further into <code>e1</code>. In this way, the following:
+Here, we recurse on <code>e1</code> until we find a <code>cexpr</code>, at which point we finally reconstruct the <code>let</code> such that our variable is now bound to this <code>cexpr</code> (<code>c</code>). If we find another <code>let</code>, we float it outwards, preserving its binding, and continue into its body, reassociating in order to flatten the nesting. In other words, we use a continuation to hold onto the structure we require (here, a <code>Let</code> constructor) as we dive further into <code>e1</code>. In this way, the following:
 </p>
 <div class="org-src-container">
 <pre class="src src-ocaml"><code><span style="color: #f5deb3; font-weight: bold;">let</span> <span style="color: #f2cdcd;">n</span> = <span style="color: #f5deb3; font-weight: bold;">let</span> <span style="color: #f2cdcd;">m</span> = 1 + 2 <span style="color: #f5deb3; font-weight: bold;">in</span> m * 3 <span style="color: #f5deb3; font-weight: bold;">in</span> -n
@@ -467,7 +479,7 @@ Here, we recurse on <code>e1</code> until we find a cexpr, at which point we fin
 
 
 <p>
-Note that no let appears directly on the rhs of another.
+Note that no <code>let</code> appears directly on the rhs of another.
 </p>
 
 <p>
@@ -491,7 +503,7 @@ The next case is much simpler:
 </code></pre>
 </div>
 
-<div class="note" id="org5a5bc08">
+<div class="note" id="orgdf2b2d7">
 <p>
 <code>func_t</code> constructs a function type: <code>let func_t arg ret = TCon ("-&gt;", [arg; ret])</code>
 </p>
@@ -503,15 +515,15 @@ The <code>ty</code> and <code>params</code> bindings are just bookkeeping. Our A
 </p>
 
 <p>
-In the <code>Fun</code> constructor, we call the top-level normalise function on <code>body</code>, producing an expression ending in <code>Return</code>. We then call <code>normalise_cexpr</code> on <code>e</code>, which is the rest of the expression (in which the defined function <code>name</code> is in scope), passing it the current <code>wrap</code> function so that we carry through the construction of whatever expression we arrived from. We don&rsquo;t pass <code>wrap</code> to <code>body</code>, since the body is returned to the function&rsquo;s caller, rather than being used here.
+In the <code>Fun</code> constructor, we call the top-level <code>normalise</code> function on <code>body</code>, producing an expression ending in <code>Return</code>. We then call <code>normalise_cexpr</code> on <code>e</code>, which is the rest of the expression, passing it the current <code>wrap</code> function so that we carry through the construction of whatever expression we arrived from. We don&rsquo;t pass <code>wrap</code> to <code>body</code>, since the body is returned to the function&rsquo;s caller, rather than being used here.
 </p>
 </div>
 </div>
-<div id="outline-container-orgb5d677e" class="outline-2">
-<h2 id="orgb5d677e"><span class="section-number-2">5.</span> <code>cexpr</code></h2>
+<div id="outline-container-org1b9dcc1" class="outline-2">
+<h2 id="org1b9dcc1"><span class="section-number-2">5.</span> <code>cexpr</code></h2>
 <div class="outline-text-2" id="text-5">
 <p>
-Complexity returns as we reach the <code>cexpr</code> cases. Their operands are each full <code>typed_expr</code> in the AST, and so could be anything, but here they must all be atoms. This is where I spent longest scratching my head.
+Complexity returns as we reach the <code>cexpr</code> cases. Their operands are each full <code>typed_expr</code> in the AST, and so could be anything, but here they must all be atoms. This is where I spent longest scratching my head, as it required a better understanding of continuations than I had so far developed.
 </p>
 
 <p>
@@ -538,7 +550,7 @@ In order to retrieve atomic arguments for our <code>CApp</code> constructor, we 
 </div>
 
 <p>
-<code>spine</code> simply flattens the curried argument representation of the AST into a list of arguments, thus, if you&rsquo;ll permit some gruesomeness, extracting the function&rsquo;s spine.
+<code>spine</code> simply flattens the curried argument representation of the AST into a list of arguments (alongside the function head). I borrowed this idea from <code>strip_comb</code> in the Isabelle/ML codebase.
 </p>
 
 <div class="org-src-container">
@@ -610,8 +622,8 @@ Putting it together:
 </div>
 </div>
 </div>
-<div id="outline-container-org2fc46e4" class="outline-2">
-<h2 id="org2fc46e4"><span class="section-number-2">6.</span> Output</h2>
+<div id="outline-container-orgdca676c" class="outline-2">
+<h2 id="orgdca676c"><span class="section-number-2">6.</span> Output</h2>
 <div class="outline-text-2" id="text-6">
 <p>
 Given the following input program:
@@ -639,17 +651,25 @@ We obtain the following (pretty-printed) output from running our compilation pip
 </div>
 </div>
 </div>
-<div id="outline-container-orgebfbabe" class="outline-2">
-<h2 id="orgebfbabe"><span class="section-number-2">7.</span> Code</h2>
+<div id="outline-container-org9e9ebda" class="outline-2">
+<h2 id="org9e9ebda"><span class="section-number-2">7.</span> Concluding Remarks</h2>
 <div class="outline-text-2" id="text-7">
 <p>
-Source code is available <a href="https://github.com/r-behm/liml">here</a>.
+Overall, this was much more painful than I had anticipated, but I&rsquo;m glad to have finally <code>wrap</code>-ped my head around continuations; perhaps papers on algebraic effects will now register as more than fancy expositions of <code>goto</code> schemes. Next I&rsquo;m working on lowering my ANF-ified AST to a CFG, which I hope will be a more straightforward task.
 </p>
 </div>
 </div>
-<div id="outline-container-orgac90418" class="outline-2">
-<h2 id="orgac90418"><span class="section-number-2">8.</span> References</h2>
+<div id="outline-container-org503c9f5" class="outline-2">
+<h2 id="org503c9f5"><span class="section-number-2">8.</span> Code</h2>
 <div class="outline-text-2" id="text-8">
+<p>
+The normaliser is in <a href="https://github.com/r-behm/liml/blob/3a956f6c640348d3637c4fc2a4405beaa8d59152/lib/anf.ml"><code>anf.ml</code></a>, and the rest of the compiler-in-progress is <a href="https://github.com/r-behm/liml">here</a>.
+</p>
+</div>
+</div>
+<div id="outline-container-org85f4468" class="outline-2">
+<h2 id="org85f4468"><span class="section-number-2">9.</span> References</h2>
+<div class="outline-text-2" id="text-9">
 <div class="csl-bib-body">
   <div class="csl-entry"><a id="citeproc_bib_item_1"></a>Flanagan, Cormac, Amr Sabry, Bruce F. Duba, and Matthias Felleisen. 1993. “The Essence of Compiling with Continuations.” In <i>Proceedings of the Acm Sigplan 1993 Conference on Programming Language Design and Implementation</i>, 237–47. <a href="https://www.cs.tufts.edu/~nr/cs257/archive/cormac-flanagan/anormal.pdf">https://www.cs.tufts.edu/~nr/cs257/archive/cormac-flanagan/anormal.pdf</a>.</div>
   <div class="csl-entry"><a id="citeproc_bib_item_2"></a>Might, Matt. n.d. “A-Normalization: Why and How.” <a href="https://matt.might.net/articles/a-normalization/">https://matt.might.net/articles/a-normalization/</a>.</div>
