@@ -3,7 +3,7 @@
 "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en">
 <head>
-<!-- 2026-12-30 -->
+<!-- 2027-01-01 -->
 <meta http-equiv="Content-Type" content="text/html;charset=utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AST to ANF in OCaml</title>
@@ -207,43 +207,68 @@
 <h2>Table of Contents</h2>
 <div id="text-table-of-contents" role="doc-toc">
 <ul>
-<li><a href="#org97ec7a7">1. The Language</a>
+<li><a href="#org6c02a30">1. The Language</a>
 <ul>
-<li><a href="#orgce66aa4">1.1. <code>Typecheck.typed_expr</code></a></li>
-<li><a href="#org1e299e0">1.2. <code>ANF.expr</code></a></li>
+<li><a href="#orgd674b81">1.1. <code>Typecheck.typed_expr</code></a></li>
+<li><a href="#org860368d">1.2. <code>Anf.expr</code></a></li>
 </ul>
 </li>
-<li><a href="#org34cf7d9">2. Preliminaries</a></li>
-<li><a href="#org92b4d60">3. Atomics</a></li>
-<li><a href="#orge6d2dc6">4. <code>expr</code></a></li>
-<li><a href="#org1b9dcc1">5. <code>cexpr</code></a></li>
-<li><a href="#orgdca676c">6. Output</a></li>
-<li><a href="#org9e9ebda">7. Concluding Remarks</a></li>
-<li><a href="#org503c9f5">8. Code</a></li>
-<li><a href="#org85f4468">9. References</a></li>
+<li><a href="#org67bb1a5">2. Atomics</a></li>
+<li><a href="#orgae255fb">3. <code>expr</code></a></li>
+<li><a href="#org6fdd453">4. <code>cexpr</code></a></li>
+<li><a href="#orgb0b4453">5. Output</a></li>
+<li><a href="#org0a9e98e">6. Concluding Remarks</a></li>
+<li><a href="#orgf737591">7. Code</a></li>
+<li><a href="#orgd616d2f">8. References</a></li>
 </ul>
 </div>
 </div>
 <p>
-ANF (A-normal form) is an intermediate representation in which every intermediate result is given a name. The standard algorithm for producing it comes from Flanagan et al.&rsquo;s <a href="https://www.cs.tufts.edu/~nr/cs257/archive/cormac-flanagan/anormal.pdf"><i>The Essence of Compiling with Continuations</i></a>, while a more accessible account is given in <a href="https://matt.might.net/articles/a-normalization/">Matt Might&rsquo;s blog post</a>.
+ANF (A-normal form) is an intermediate representation in which operands must be atoms: variables or constants. Anything more complex has to be bound to a name with a <code>let</code> first, so <code>f (g x) (y + 1)</code> becomes:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-ocaml"><code><span style="color: #f5deb3; font-weight: bold;">let</span> <span style="color: #f2cdcd;">t1</span> = g x <span style="color: #f5deb3; font-weight: bold;">in</span>
+<span style="color: #f5deb3; font-weight: bold;">let</span> <span style="color: #f2cdcd;">t2</span> = y + 1 <span style="color: #f5deb3; font-weight: bold;">in</span>
+f t1 t2
+</code></pre>
+</div>
+
+
+
+<p>
+We might like to use ANF because it brings us a bit closer to a sequence of instructions. At the level of abstract syntax, figuring out the order of evaluation depends on knowing the intended meaning of each language construct, while ANF makes the order explicit by flattening nested expressions into a series of <code>let</code> expressions. This also makes it a nicer surface on which to perform optimisations, as we are left with a simpler tree structure, and hence patterns are easier to detect. For example, we can spot a repeated computation by finding two <code>let</code> bindings with the same rhs.
 </p>
 
 <p>
-Both versions are written in Lisp dialects, where the source and target programs share one representation. I&rsquo;m working on a compiler for a toy ML-style language with a typed AST, and I&rsquo;ve given the ANF a datatype of its own so that I might use the types as a specification, and so rely on OCaml&rsquo;s typechecker for assurance that the output is well-formed. For example, my normaliser can&rsquo;t do something like accidentally leave a non-atomic expression in the operand position, because operands are required to be of type <code>atom</code>.
+The standard algorithm for producing an ANF IR comes from Flanagan et al.&rsquo;s <a href="https://www.cs.tufts.edu/~nr/cs257/archive/cormac-flanagan/anormal.pdf"><i>The Essence of Compiling with Continuations</i></a>, while <a href="https://matt.might.net/articles/a-normalization/">Matt Might&rsquo;s blog post</a> (<a href="#citeproc_bib_item_2">Might, n.d.</a>) gives a more accessible account.
 </p>
 
 <p>
-I expected to finish the conversion rather quickly, but found myself stuck for a few days, and didn&rsquo;t manage to follow the Lisp code very well (given my parenthetical illiteracy). After a few bad attempts, I eventually reached something very close to the original algorithm, to the point that there is a near isomorphism between my functions and the originals, so it seems that the essence of it reached me somehow. This post documents my implementation in a language made for mortals (e.g. camels (it&rsquo;s ()Caml)), enriched with finer-grained explanations than those I&rsquo;ve found elsewhere.
+Both versions are written in Lisp dialects, where the source and target programs share one representation. I&rsquo;m working on a compiler for a toy ML-style language, and in mine they are separate IRs, each with its own datatype: the <i>typed AST</i> (henceforth simply referred to as the AST) and <i>ANF</i>. The pass between them, which I&rsquo;ll call the <i>normaliser</i>, has the type:
 </p>
 
-<div class="note" id="orge40495d">
+<div class="org-src-container">
+<pre class="src src-ocaml"><code>normalise : <span style="color: #f9e2af;">Typecheck.</span>typed_expr -&gt; <span style="color: #f9e2af;">Anf.</span>expr
+</code></pre>
+</div>
+
+<p>
+Giving ANF its own datatype lets me encode the restriction on operands structurally: operands have type <code>atom</code>, so if the normaliser accidentally leaves a non-atomic expression in operand position, it won&rsquo;t typecheck.
+</p>
+
+<p>
+I expected to finish implementing the normaliser rather quickly, but found myself stuck for a few days, and didn&rsquo;t manage to follow the Lisp code very well (given my parenthetical illiteracy). After a few bad attempts, I eventually reached something very close to the original algorithm, to the point that there is a near isomorphism between my functions and the originals, so it seems that the essence of it reached me somehow. This post documents my implementation in a language made for mortals (e.g. camels (it&rsquo;s ()Caml)), enriched with finer-grained explanations than those I&rsquo;ve found elsewhere.
+</p>
+
+<div class="note" id="org8286baf">
 <p>
 To be clear, I contribute nothing new in terms of algorithm design; my code is simply a reimplementation in OCaml. I think I also borrowed the idea of representing the ANF as a datatype from OCaml&rsquo;s own Flambda IR, though it&rsquo;s perhaps an obvious one.
 </p>
 
 </div>
-<div id="outline-container-org97ec7a7" class="outline-2">
-<h2 id="org97ec7a7"><span class="section-number-2">1.</span> The Language</h2>
+<div id="outline-container-org6c02a30" class="outline-2">
+<h2 id="org6c02a30"><span class="section-number-2">1.</span> The Language</h2>
 <div class="outline-text-2" id="text-1">
 <p>
 Our programming language is really only a slice of a language:
@@ -267,7 +292,7 @@ atom = int | bool | ident | "()"
 </code></pre>
 </div>
 
-<div class="note" id="org9f969c3">
+<div class="note" id="orga6c65f5">
 <p>
 I&rsquo;ve left out operator precedence, which is the concern of the parser.
 </p>
@@ -297,25 +322,16 @@ atom  = int | bool | ident | "()"
 </code></pre>
 </div>
 
-
 <p>
-I direct the reader to Matt Might&rsquo;s blog post(<a href="#citeproc_bib_item_2">Might, n.d.</a>) for the intuition behind ANF, but the short of it is that operands must be atoms: variables or constants. Anything more complex has to be bound to a name with a <code>let</code> first (<code>fun</code> being a special case of <code>let</code>). So function arguments, operands of a <code>binop</code> or <code>uop</code>, and the condition of an <code>if</code>, are all atoms.
+Functions and their arguments, the operands of a <code>binop</code> or <code>uop</code>, and the condition of an <code>if</code> are all atoms, so anything more complex must first be bound to a name with a <code>let</code> (<code>fun</code> is a special case of <code>let</code> that binds a function). The branches of an <code>if</code> are an exception: each is an ANF <code>expr</code> rather than an atom, because it may need its own sequence of <code>let</code> bindings. Those bindings can&rsquo;t be lifted out above the <code>if</code>, since that would evaluate both branches when only one should run.
 </p>
 
 <p>
-The branches of an <code>if</code> are the exception. They stay as full expressions, since only one of them should be evaluated, and lifting their contents out would evaluate both.
-</p>
-
-<p>
-We might like to use ANF because it brings us a bit closer to a sequence of instructions. At the level of abstract syntax, figuring out the order of evaluation depends on knowing the intended meaning of each language construct, while ANF makes the order explicit by flattening nested expressions into a series of <code>let</code> expressions. This also makes it a nicer surface on which to perform optimisations, as we are left with a simpler tree structure, and hence patterns are easier to detect. For example, we can spot a repeated computation by finding two <code>let</code> bindings with the same rhs.
-</p>
-
-<p>
-Here are the OCaml datatypes for typed AST and ANF:
+Here are the OCaml datatypes for the AST and ANF IRs:
 </p>
 </div>
-<div id="outline-container-orgce66aa4" class="outline-3">
-<h3 id="orgce66aa4"><span class="section-number-3">1.1.</span> <code>Typecheck.typed_expr</code></h3>
+<div id="outline-container-orgd674b81" class="outline-3">
+<h3 id="orgd674b81"><span class="section-number-3">1.1.</span> <code>Typecheck.typed_expr</code></h3>
 <div class="outline-text-3" id="text-1-1">
 <div class="org-src-container">
 <pre class="src src-ocaml"><code><span style="color: #f5deb3; font-weight: bold;">type</span> <span style="color: #f9e2af;">typed_expr</span> = {expr: expr; ty: monotype}
@@ -336,10 +352,18 @@ Here are the OCaml datatypes for typed AST and ANF:
 <span style="color: #f5deb3; font-weight: bold;">and</span> <span style="color: #f2cdcd;">func</span> = {name: string; params: (string * monotype) list; body: typed_expr}
 </code></pre>
 </div>
+
+<p>
+By the time the AST has been passed to the normaliser, type inference has run and its substitution has been applied throughout the AST, so the types we copy into the ANF expression are final.
+</p>
+
+<p>
+Before passing our AST to the normaliser we perform a resolution pass which gives unique names to variables. This is important because floating a <code>let</code> outwards widens its scope, so it could otherwise capture a variable of the same name.
+</p>
 </div>
 </div>
-<div id="outline-container-org1e299e0" class="outline-3">
-<h3 id="org1e299e0"><span class="section-number-3">1.2.</span> <code>ANF.expr</code></h3>
+<div id="outline-container-org860368d" class="outline-3">
+<h3 id="org860368d"><span class="section-number-3">1.2.</span> <code>Anf.expr</code></h3>
 <div class="outline-text-3" id="text-1-2">
 <div class="org-src-container">
 <pre class="src src-ocaml"><code><span style="color: #f5deb3; font-weight: bold;">type</span> <span style="color: #f9e2af;">var</span> = {name: string; ty: monotype}
@@ -361,21 +385,9 @@ Here are the OCaml datatypes for typed AST and ANF:
 </div>
 </div>
 </div>
-<div id="outline-container-org34cf7d9" class="outline-2">
-<h2 id="org34cf7d9"><span class="section-number-2">2.</span> Preliminaries</h2>
+<div id="outline-container-org67bb1a5" class="outline-2">
+<h2 id="org67bb1a5"><span class="section-number-2">2.</span> Atomics</h2>
 <div class="outline-text-2" id="text-2">
-<p>
-By this point, type inference has run and its substitution has been applied throughout the AST, so the types we copy into the ANF expression are final.
-</p>
-
-<p>
-Before passing our typed AST to the normaliser we perform a resolution pass which gives unique names to variables. This is important because floating a <code>let</code> outwards widens its scope, so it could otherwise capture a variable of the same name.
-</p>
-</div>
-</div>
-<div id="outline-container-org92b4d60" class="outline-2">
-<h2 id="org92b4d60"><span class="section-number-2">3.</span> Atomics</h2>
-<div class="outline-text-2" id="text-3">
 <p>
 Our pure atomic cases are nice and simple:
 </p>
@@ -404,9 +416,9 @@ Our pure atomic cases are nice and simple:
 </p>
 </div>
 </div>
-<div id="outline-container-orge6d2dc6" class="outline-2">
-<h2 id="orge6d2dc6"><span class="section-number-2">4.</span> <code>expr</code></h2>
-<div class="outline-text-2" id="text-4">
+<div id="outline-container-orgae255fb" class="outline-2">
+<h2 id="orgae255fb"><span class="section-number-2">3.</span> <code>expr</code></h2>
+<div class="outline-text-2" id="text-3">
 <p>
 Complexity begins to arise on reaching the <code>ELet</code> case:
 </p>
@@ -415,7 +427,7 @@ Complexity begins to arise on reaching the <code>ELet</code> case:
 </code></pre>
 </div>
 <p>
-If we have matched a shallow <code>let</code>, our transformation is simple; e.g., consider the following:
+If we have matched a shallow <code>let</code>, our normaliser&rsquo;s job is simple; e.g., consider the following:
 </p>
 <div class="org-src-container">
 <pre class="src src-ocaml"><code><span style="color: #f5deb3; font-weight: bold;">let</span> <span style="color: #f2cdcd;">n</span> = 1 + 2 <span style="color: #f5deb3; font-weight: bold;">in</span> -n
@@ -427,9 +439,9 @@ If we have matched a shallow <code>let</code>, our transformation is simple; e.g
 </code></pre>
 </div>
 
-<div class="note" id="org5a3a5ad">
+<div class="note" id="orgb092488">
 <p>
-This is a bit noisy, so I&rsquo;ll erase types from the ASTs in further examples
+This is a bit noisy, so I&rsquo;ll erase types and the numeric suffixes added by resolution from the ADTs in further examples.
 </p>
 
 </div>
@@ -459,19 +471,23 @@ Here, we recurse on <code>e1</code> until we find a <code>cexpr</code>, at which
 </p>
 <div class="org-src-container">
 <pre class="src src-ocaml"><code><span style="color: #f5deb3; font-weight: bold;">let</span> <span style="color: #f2cdcd;">n</span> = <span style="color: #f5deb3; font-weight: bold;">let</span> <span style="color: #f2cdcd;">m</span> = 1 + 2 <span style="color: #f5deb3; font-weight: bold;">in</span> m * 3 <span style="color: #f5deb3; font-weight: bold;">in</span> -n
-<span style="color: #9399b2; font-style: italic;">(* </span><span style="color: #9399b2; font-style: italic;">parses to</span><span style="color: #9399b2; font-style: italic;"> *)</span>
-<span style="color: #cdd6f4; background-color: #1e1e2e;">ELet</span> (n,
-  <span style="color: #cdd6f4; background-color: #1e1e2e;">ELet</span> (m, <span style="color: #cdd6f4; background-color: #1e1e2e;">EBinOp</span> (<span style="color: #a6e3a1;">'+'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">EInt</span> 1, <span style="color: #cdd6f4; background-color: #1e1e2e;">EInt</span> 2),
-    <span style="color: #cdd6f4; background-color: #1e1e2e;">EBinOp</span> (<span style="color: #a6e3a1;">'*'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> m, <span style="color: #cdd6f4; background-color: #1e1e2e;">EInt</span> 3)),
-  <span style="color: #cdd6f4; background-color: #1e1e2e;">EUOp</span> (<span style="color: #a6e3a1;">'-'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> n))
+<span style="color: #9399b2; font-style: italic;">(* </span><span style="color: #9399b2; font-style: italic;">becomes</span><span style="color: #9399b2; font-style: italic;"> *)</span>
+<span style="color: #f5deb3; font-weight: bold;">let</span> <span style="color: #f2cdcd;">m_1</span> = 1 + 2 <span style="color: #f5deb3; font-weight: bold;">in</span>
+<span style="color: #f5deb3; font-weight: bold;">let</span> <span style="color: #f2cdcd;">n_2</span> = m_1 * 3 <span style="color: #f5deb3; font-weight: bold;">in</span>
+return - n_2
 </code></pre>
 </div>
 
 <p>
-&hellip; becomes:
+And in terms of ADTs:
 </p>
 <div class="org-src-container">
-<pre class="src src-ocaml"><code><span style="color: #cdd6f4; background-color: #1e1e2e;">Let</span> (m, <span style="color: #cdd6f4; background-color: #1e1e2e;">CBinOp</span> (<span style="color: #a6e3a1;">'+'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">Int</span> 1, <span style="color: #cdd6f4; background-color: #1e1e2e;">Int</span> 2),
+<pre class="src src-ocaml"><code><span style="color: #cdd6f4; background-color: #1e1e2e;">ELet</span> (n,
+  <span style="color: #cdd6f4; background-color: #1e1e2e;">ELet</span> (m, <span style="color: #cdd6f4; background-color: #1e1e2e;">EBinOp</span> (<span style="color: #a6e3a1;">'+'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">EInt</span> 1, <span style="color: #cdd6f4; background-color: #1e1e2e;">EInt</span> 2),
+    <span style="color: #cdd6f4; background-color: #1e1e2e;">EBinOp</span> (<span style="color: #a6e3a1;">'*'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> m, <span style="color: #cdd6f4; background-color: #1e1e2e;">EInt</span> 3)),
+  <span style="color: #cdd6f4; background-color: #1e1e2e;">EUOp</span> (<span style="color: #a6e3a1;">'-'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> n))
+<span style="color: #9399b2; font-style: italic;">(* </span><span style="color: #9399b2; font-style: italic;">becomes</span><span style="color: #9399b2; font-style: italic;"> *)</span>
+<span style="color: #cdd6f4; background-color: #1e1e2e;">Let</span> (m, <span style="color: #cdd6f4; background-color: #1e1e2e;">CBinOp</span> (<span style="color: #a6e3a1;">'+'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">Int</span> 1, <span style="color: #cdd6f4; background-color: #1e1e2e;">Int</span> 2),
   <span style="color: #cdd6f4; background-color: #1e1e2e;">Let</span> (n, <span style="color: #cdd6f4; background-color: #1e1e2e;">CBinOp</span> (<span style="color: #a6e3a1;">'*'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> m, <span style="color: #cdd6f4; background-color: #1e1e2e;">Int</span> 3),
     <span style="color: #cdd6f4; background-color: #1e1e2e;">Return</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">CUOp</span> (<span style="color: #a6e3a1;">'-'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> n))))
 </code></pre>
@@ -483,7 +499,7 @@ Note that no <code>let</code> appears directly on the rhs of another.
 </p>
 
 <p>
-Also of note is that we can quite easily construct an incorrect conversion that typechecks here: writing <code>normalise e2</code> instead of <code>normalise_cexpr wrap e2</code> produces an expression of type <code>expr</code>, but throws away the continuation we are carrying along. Avoiding this situation with a more complex datatype seems possible (some kind of GADT?), but I&rsquo;m not all that clever.
+Also of note is that we can quite easily construct an incorrect normaliser that typechecks here: writing <code>normalise e2</code> instead of <code>normalise_cexpr wrap e2</code> produces an expression of type <code>expr</code>, but throws away the continuation we are carrying along. Avoiding this situation with a more complex datatype seems possible (some kind of GADT?), but I&rsquo;m not all that clever.
 </p>
 
 <p>
@@ -503,7 +519,7 @@ The next case is much simpler:
 </code></pre>
 </div>
 
-<div class="note" id="orgdf2b2d7">
+<div class="note" id="orgdeca6f1">
 <p>
 <code>func_t</code> constructs a function type: <code>let func_t arg ret = TCon ("-&gt;", [arg; ret])</code>
 </p>
@@ -519,11 +535,11 @@ In the <code>Fun</code> constructor, we call the top-level <code>normalise</code
 </p>
 </div>
 </div>
-<div id="outline-container-org1b9dcc1" class="outline-2">
-<h2 id="org1b9dcc1"><span class="section-number-2">5.</span> <code>cexpr</code></h2>
-<div class="outline-text-2" id="text-5">
+<div id="outline-container-org6fdd453" class="outline-2">
+<h2 id="org6fdd453"><span class="section-number-2">4.</span> <code>cexpr</code></h2>
+<div class="outline-text-2" id="text-4">
 <p>
-Complexity returns as we reach the <code>cexpr</code> cases. Their operands are each full <code>typed_expr</code> in the AST, and so could be anything, but here they must all be atoms. This is where I spent longest scratching my head, as it required a better understanding of continuations than I had so far developed.
+Complexity returns as we reach the <code>cexpr</code> cases. Their operands are each full <code>typed_expr</code> in the AST, and so could be anything, but in the ANF IR they must all be atoms. This is where I spent longest scratching my head, as it required a better understanding of continuations than I had so far developed.
 </p>
 
 <p>
@@ -590,17 +606,31 @@ Putting it together:
 </p>
 <div class="org-src-container">
 <pre class="src src-ocaml"><code><span style="color: #cba6f7;">fun</span> <span style="color: #f2cdcd;">h</span> <span style="color: #f2cdcd;">f</span> <span style="color: #f2cdcd;">g</span> <span style="color: #f2cdcd;">x</span> y = <span style="color: #f2cdcd;">f</span> (<span style="color: #f2cdcd;">g</span> <span style="color: #f2cdcd;">x</span>) (<span style="color: #f2cdcd;">y</span> + 1) <span style="color: #f5deb3; font-weight: bold;">end</span> ()
-<span style="color: #9399b2; font-style: italic;">(* </span><span style="color: #9399b2; font-style: italic;">parses to</span><span style="color: #9399b2; font-style: italic;"> *)</span>
-<span style="color: #cdd6f4; background-color: #1e1e2e;">EFun</span> ({name= <span style="color: #f2cdcd;">h</span>; params= [<span style="color: #f2cdcd;">f</span>; <span style="color: #f2cdcd;">g</span>; <span style="color: #f2cdcd;">x</span>; <span style="color: #f2cdcd;">y</span>];
-       body= <span style="color: #cdd6f4; background-color: #1e1e2e;">EApp</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">EApp</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> <span style="color: #f2cdcd;">f</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">EApp</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> <span style="color: #f2cdcd;">g</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> <span style="color: #f2cdcd;">x</span>)),
-                   <span style="color: #cdd6f4; background-color: #1e1e2e;">EBinOp</span> (<span style="color: #a6e3a1;">'+'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> <span style="color: #f2cdcd;">y</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">EInt</span> 1))},
+<span style="color: #9399b2; font-style: italic;">(* </span><span style="color: #9399b2; font-style: italic;">becomes</span><span style="color: #9399b2; font-style: italic;"> *)</span>
+<span style="color: #cba6f7;">fun</span> <span style="color: #f2cdcd;">h_1</span>(<span style="color: #f2cdcd;">f_2</span>, <span style="color: #f2cdcd;">g_3</span>, <span style="color: #f2cdcd;">x_4</span>, <span style="color: #f2cdcd;">y_5</span>) =
+  <span style="color: #f5deb3; font-weight: bold;">let</span> <span style="color: #f0e68c;">$</span><span style="color: #f2cdcd;">t1</span> = <span style="color: #f2cdcd;">g_3</span>(<span style="color: #f2cdcd;">x_4</span>) <span style="color: #f5deb3; font-weight: bold;">in</span>
+  <span style="color: #f5deb3; font-weight: bold;">let</span> <span style="color: #f0e68c;">$</span><span style="color: #f2cdcd;">t2</span> = <span style="color: #f2cdcd;">y_5</span> + 1 <span style="color: #f5deb3; font-weight: bold;">in</span>
+  <span style="color: #f2cdcd;">return</span> <span style="color: #f2cdcd;">f_2</span>(<span style="color: #f0e68c;">$</span><span style="color: #f2cdcd;">t1</span>, <span style="color: #f0e68c;">$</span><span style="color: #f2cdcd;">t2</span>)
+<span style="color: #f5deb3; font-weight: bold;">in</span>
+<span style="color: #f2cdcd;">return</span> ()
+</code></pre>
+</div>
+
+<p>
+And in terms of ADTs:
+</p>
+<div class="org-src-container">
+<pre class="src src-ocaml"><code><span style="color: #cdd6f4; background-color: #1e1e2e;">EFun</span> ({name= h; params= [f; g; x; y];
+       body= <span style="color: #cdd6f4; background-color: #1e1e2e;">EApp</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">EApp</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> f, <span style="color: #cdd6f4; background-color: #1e1e2e;">EApp</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> g, <span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> x)),
+                   <span style="color: #cdd6f4; background-color: #1e1e2e;">EBinOp</span> (<span style="color: #a6e3a1;">'+'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">EVar</span> y, <span style="color: #cdd6f4; background-color: #1e1e2e;">EInt</span> 1))},
   <span style="color: #cdd6f4; background-color: #1e1e2e;">EUnit</span>)
 <span style="color: #9399b2; font-style: italic;">(* </span><span style="color: #9399b2; font-style: italic;">becomes</span><span style="color: #9399b2; font-style: italic;"> *)</span>
-<span style="color: #cdd6f4; background-color: #1e1e2e;">Fun</span> ({fn= <span style="color: #f2cdcd;">h</span>; params= [<span style="color: #f2cdcd;">f</span>; <span style="color: #f2cdcd;">g</span>; <span style="color: #f2cdcd;">x</span>; <span style="color: #f2cdcd;">y</span>];
-      body= <span style="color: #cdd6f4; background-color: #1e1e2e;">Let</span> (<span style="color: #f2cdcd;">t1</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">CApp</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> <span style="color: #f2cdcd;">g</span>, [<span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> <span style="color: #f2cdcd;">x</span>]),
-              <span style="color: #cdd6f4; background-color: #1e1e2e;">Let</span> (<span style="color: #f2cdcd;">t2</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">CBinOp</span> (<span style="color: #a6e3a1;">'+'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> <span style="color: #f2cdcd;">y</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">Int</span> 1),
-                <span style="color: #cdd6f4; background-color: #1e1e2e;">Return</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">CApp</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> <span style="color: #f2cdcd;">f</span>, [<span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> <span style="color: #f2cdcd;">t1</span>; <span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> <span style="color: #f2cdcd;">t2</span>]))))},
+<span style="color: #cdd6f4; background-color: #1e1e2e;">Fun</span> ({fn= h; params= [f; g; x; y];
+      body= <span style="color: #cdd6f4; background-color: #1e1e2e;">Let</span> (<span style="color: #f0e68c;">$</span>t1, <span style="color: #cdd6f4; background-color: #1e1e2e;">CApp</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> g, [<span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> x]),
+              <span style="color: #cdd6f4; background-color: #1e1e2e;">Let</span> (<span style="color: #f0e68c;">$</span>t2, <span style="color: #cdd6f4; background-color: #1e1e2e;">CBinOp</span> (<span style="color: #a6e3a1;">'+'</span>, <span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> y, <span style="color: #cdd6f4; background-color: #1e1e2e;">Int</span> 1),
+                <span style="color: #cdd6f4; background-color: #1e1e2e;">Return</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">CApp</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> f, [<span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> <span style="color: #f0e68c;">$</span>t1; <span style="color: #cdd6f4; background-color: #1e1e2e;">Var</span> <span style="color: #f0e68c;">$</span>t2]))))},
   <span style="color: #cdd6f4; background-color: #1e1e2e;">Return</span> (<span style="color: #cdd6f4; background-color: #1e1e2e;">CAtom</span> <span style="color: #cdd6f4; background-color: #1e1e2e;">Unit</span>))
+
 </code></pre>
 </div>
 
@@ -622,9 +652,9 @@ Putting it together:
 </div>
 </div>
 </div>
-<div id="outline-container-orgdca676c" class="outline-2">
-<h2 id="orgdca676c"><span class="section-number-2">6.</span> Output</h2>
-<div class="outline-text-2" id="text-6">
+<div id="outline-container-orgb0b4453" class="outline-2">
+<h2 id="orgb0b4453"><span class="section-number-2">5.</span> Output</h2>
+<div class="outline-text-2" id="text-5">
 <p>
 Given the following input program:
 </p>
@@ -651,25 +681,25 @@ We obtain the following (pretty-printed) output from running our compilation pip
 </div>
 </div>
 </div>
-<div id="outline-container-org9e9ebda" class="outline-2">
-<h2 id="org9e9ebda"><span class="section-number-2">7.</span> Concluding Remarks</h2>
-<div class="outline-text-2" id="text-7">
+<div id="outline-container-org0a9e98e" class="outline-2">
+<h2 id="org0a9e98e"><span class="section-number-2">6.</span> Concluding Remarks</h2>
+<div class="outline-text-2" id="text-6">
 <p>
-Overall, this was much more painful than I had anticipated, but I&rsquo;m glad to have finally <code>wrap</code>-ped my head around continuations; perhaps papers on algebraic effects will now register as more than fancy expositions of <code>goto</code> schemes. Next I&rsquo;m working on lowering my ANF-ified AST to a CFG, which I hope will be a more straightforward task.
+Overall, this was much more painful than I had anticipated, but I&rsquo;m glad to have finally <code>wrap</code>-ped my head around continuations; perhaps papers on algebraic effects will now register as more than fancy expositions of <code>goto</code> schemes. Next I&rsquo;m working on lowering my ANF IR to a CFG, which I hope will be a more straightforward task.
 </p>
 </div>
 </div>
-<div id="outline-container-org503c9f5" class="outline-2">
-<h2 id="org503c9f5"><span class="section-number-2">8.</span> Code</h2>
-<div class="outline-text-2" id="text-8">
+<div id="outline-container-orgf737591" class="outline-2">
+<h2 id="orgf737591"><span class="section-number-2">7.</span> Code</h2>
+<div class="outline-text-2" id="text-7">
 <p>
 The normaliser is in <a href="https://github.com/r-behm/liml/blob/3a956f6c640348d3637c4fc2a4405beaa8d59152/lib/anf.ml"><code>anf.ml</code></a>, and the rest of the compiler-in-progress is <a href="https://github.com/r-behm/liml">here</a>.
 </p>
 </div>
 </div>
-<div id="outline-container-org85f4468" class="outline-2">
-<h2 id="org85f4468"><span class="section-number-2">9.</span> References</h2>
-<div class="outline-text-2" id="text-9">
+<div id="outline-container-orgd616d2f" class="outline-2">
+<h2 id="orgd616d2f"><span class="section-number-2">8.</span> References</h2>
+<div class="outline-text-2" id="text-8">
 <div class="csl-bib-body">
   <div class="csl-entry"><a id="citeproc_bib_item_1"></a>Flanagan, Cormac, Amr Sabry, Bruce F. Duba, and Matthias Felleisen. 1993. “The Essence of Compiling with Continuations.” In <i>Proceedings of the Acm Sigplan 1993 Conference on Programming Language Design and Implementation</i>, 237–47. <a href="https://www.cs.tufts.edu/~nr/cs257/archive/cormac-flanagan/anormal.pdf">https://www.cs.tufts.edu/~nr/cs257/archive/cormac-flanagan/anormal.pdf</a>.</div>
   <div class="csl-entry"><a id="citeproc_bib_item_2"></a>Might, Matt. n.d. “A-Normalization: Why and How.” <a href="https://matt.might.net/articles/a-normalization/">https://matt.might.net/articles/a-normalization/</a>.</div>

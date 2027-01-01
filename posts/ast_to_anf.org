@@ -3,11 +3,29 @@
 #+bibliography: refs.bib
 #+cite_export: csl
 
-ANF (A-normal form) is an intermediate representation in which every intermediate result is given a name. The standard algorithm for producing it comes from Flanagan et al.'s [[https://www.cs.tufts.edu/~nr/cs257/archive/cormac-flanagan/anormal.pdf][/The Essence of Compiling with Continuations/]], while a more accessible account is given in [[https://matt.might.net/articles/a-normalization/][Matt Might's blog post]].
+ANF (A-normal form) is an intermediate representation in which operands must be atoms: variables or constants. Anything more complex has to be bound to a name with a =let= first, so =f (g x) (y + 1)= becomes:
 
-Both versions are written in Lisp dialects, where the source and target programs share one representation. I'm working on a compiler for a toy ML-style language with a typed AST, and I've given the ANF a datatype of its own so that I might use the types as a specification, and so rely on OCaml's typechecker for assurance that the output is well-formed. For example, my normaliser can't do something like accidentally leave a non-atomic expression in the operand position, because operands are required to be of type =atom=.
+#+begin_src ocaml
+let t1 = g x in
+let t2 = y + 1 in
+f t1 t2
+#+end_src
 
-I expected to finish the conversion rather quickly, but found myself stuck for a few days, and didn't manage to follow the Lisp code very well (given my parenthetical illiteracy). After a few bad attempts, I eventually reached something very close to the original algorithm, to the point that there is a near isomorphism between my functions and the originals, so it seems that the essence of it reached me somehow. This post documents my implementation in a language made for mortals (e.g. camels (it's ()Caml)), enriched with finer-grained explanations than those I've found elsewhere.
+
+
+We might like to use ANF because it brings us a bit closer to a sequence of instructions. At the level of abstract syntax, figuring out the order of evaluation depends on knowing the intended meaning of each language construct, while ANF makes the order explicit by flattening nested expressions into a series of =let= expressions. This also makes it a nicer surface on which to perform optimisations, as we are left with a simpler tree structure, and hence patterns are easier to detect. For example, we can spot a repeated computation by finding two =let= bindings with the same rhs.
+
+The standard algorithm for producing an ANF IR comes from Flanagan et al.'s [[https://www.cs.tufts.edu/~nr/cs257/archive/cormac-flanagan/anormal.pdf][/The Essence of Compiling with Continuations/]], while [[https://matt.might.net/articles/a-normalization/][Matt Might's blog post]] [cite:@might-anf] gives a more accessible account.
+
+Both versions are written in Lisp dialects, where the source and target programs share one representation. I'm working on a compiler for a toy ML-style language, and in mine they are separate IRs, each with its own datatype: the /typed AST/ (henceforth simply referred to as the AST) and /ANF/. The pass between them, which I'll call the /normaliser/, has the type:
+
+#+begin_src ocaml
+normalise : Typecheck.typed_expr -> Anf.expr
+#+end_src
+
+Giving ANF its own datatype lets me encode the restriction on operands structurally: operands have type =atom=, so if the normaliser accidentally leaves a non-atomic expression in operand position, it won't typecheck.
+
+I expected to finish implementing the normaliser rather quickly, but found myself stuck for a few days, and didn't manage to follow the Lisp code very well (given my parenthetical illiteracy). After a few bad attempts, I eventually reached something very close to the original algorithm, to the point that there is a near isomorphism between my functions and the originals, so it seems that the essence of it reached me somehow. This post documents my implementation in a language made for mortals (e.g. camels (it's ()Caml)), enriched with finer-grained explanations than those I've found elsewhere.
 
 #+begin_note
 To be clear, I contribute nothing new in terms of algorithm design; my code is simply a reimplementation in OCaml. I think I also borrowed the idea of representing the ANF as a datatype from OCaml's own Flambda IR, though it's perhaps an obvious one.
@@ -58,14 +76,9 @@ uop = "!" | "-"
 atom  = int | bool | ident | "()"
 #+end_src
 
+Functions and their arguments, the operands of a =binop= or =uop=, and the condition of an =if= are all atoms, so anything more complex must first be bound to a name with a =let= (=fun= is a special case of =let= that binds a function). The branches of an =if= are an exception: each is an ANF =expr= rather than an atom, because it may need its own sequence of =let= bindings. Those bindings can't be lifted out above the =if=, since that would evaluate both branches when only one should run.
 
-I direct the reader to Matt Might's blog post[cite:@might-anf] for the intuition behind ANF, but the short of it is that operands must be atoms: variables or constants. Anything more complex has to be bound to a name with a =let= first (=fun= being a special case of =let=). So function arguments, operands of a =binop= or =uop=, and the condition of an =if=, are all atoms.
-
-The branches of an =if= are the exception. They stay as full expressions, since only one of them should be evaluated, and lifting their contents out would evaluate both.
-
-We might like to use ANF because it brings us a bit closer to a sequence of instructions. At the level of abstract syntax, figuring out the order of evaluation depends on knowing the intended meaning of each language construct, while ANF makes the order explicit by flattening nested expressions into a series of =let= expressions. This also makes it a nicer surface on which to perform optimisations, as we are left with a simpler tree structure, and hence patterns are easier to detect. For example, we can spot a repeated computation by finding two =let= bindings with the same rhs.
-
-Here are the OCaml datatypes for typed AST and ANF:
+Here are the OCaml datatypes for the AST and ANF IRs:
 
 *** =Typecheck.typed_expr=
 #+begin_src ocaml
@@ -87,8 +100,11 @@ and expr =
 and func = {name: string; params: (string * monotype) list; body: typed_expr}
 #+end_src
 
+By the time the AST has been passed to the normaliser, type inference has run and its substitution has been applied throughout the AST, so the types we copy into the ANF expression are final.
 
-*** =ANF.expr=
+Before passing our AST to the normaliser we perform a resolution pass which gives unique names to variables. This is important because floating a =let= outwards widens its scope, so it could otherwise capture a variable of the same name.
+
+*** =Anf.expr=
 #+begin_src ocaml
 type var = {name: string; ty: monotype}
 
@@ -106,11 +122,6 @@ and func = {fn: var; params: var list; body: expr}
 and expr = Return of cexpr | Let of var * cexpr * expr | Fun of func * expr
 #+end_src
 
-** Preliminaries
-
-By this point, type inference has run and its substitution has been applied throughout the AST, so the types we copy into the ANF expression are final.
-
-Before passing our typed AST to the normaliser we perform a resolution pass which gives unique names to variables. This is important because floating a =let= outwards widens its scope, so it could otherwise capture a variable of the same name.
 
 
 ** Atomics
@@ -143,7 +154,7 @@ Complexity begins to arise on reaching the =ELet= case:
 #+begin_src ocaml
 | ELet (name, e1, e2) ->
 #+end_src
-If we have matched a shallow =let=, our transformation is simple; e.g., consider the following:
+If we have matched a shallow =let=, our normaliser's job is simple; e.g., consider the following:
 #+begin_src ocaml
 let n = 1 + 2 in -n
 (* parses to *)
@@ -154,7 +165,7 @@ let n = 1 + 2 in -n
 #+end_src
 
 #+begin_note
-This is a bit noisy, so I'll erase types from the ASTs in further examples
+This is a bit noisy, so I'll erase types and the numeric suffixes added by resolution from the ADTs in further examples.
 #+end_note
 
 In such a case, we can straightforwardly translate to:
@@ -174,15 +185,19 @@ But if we were to have =let= expressions which nest in the =e1= position of the 
 Here, we recurse on =e1= until we find a =cexpr=, at which point we finally reconstruct the =let= such that our variable is now bound to this =cexpr= (=c=). If we find another =let=, we float it outwards, preserving its binding, and continue into its body, reassociating in order to flatten the nesting. In other words, we use a continuation to hold onto the structure we require (here, a =Let= constructor) as we dive further into =e1=. In this way, the following:
 #+begin_src ocaml
 let n = let m = 1 + 2 in m * 3 in -n
-(* parses to *)
+(* becomes *)
+let m_1 = 1 + 2 in
+let n_2 = m_1 * 3 in
+return - n_2
+#+end_src
+
+And in terms of ADTs:
+#+begin_src ocaml
 ELet (n,
   ELet (m, EBinOp ('+', EInt 1, EInt 2),
     EBinOp ('*', EVar m, EInt 3)),
   EUOp ('-', EVar n))
-  #+end_src
-
-... becomes:
-#+begin_src ocaml
+(* becomes *)
 Let (m, CBinOp ('+', Int 1, Int 2),
   Let (n, CBinOp ('*', Var m, Int 3),
     Return (CUOp ('-', Var n))))
@@ -191,7 +206,7 @@ Let (m, CBinOp ('+', Int 1, Int 2),
 
 Note that no =let= appears directly on the rhs of another.
 
-Also of note is that we can quite easily construct an incorrect conversion that typechecks here: writing =normalise e2= instead of =normalise_cexpr wrap e2= produces an expression of type =expr=, but throws away the continuation we are carrying along. Avoiding this situation with a more complex datatype seems possible (some kind of GADT?), but I'm not all that clever.
+Also of note is that we can quite easily construct an incorrect normaliser that typechecks here: writing =normalise e2= instead of =normalise_cexpr wrap e2= produces an expression of type =expr=, but throws away the continuation we are carrying along. Avoiding this situation with a more complex datatype seems possible (some kind of GADT?), but I'm not all that clever.
 
 The next case is much simpler:
 
@@ -217,7 +232,7 @@ In the =Fun= constructor, we call the top-level =normalise= function on =body=, 
 
 ** =cexpr=
 
-Complexity returns as we reach the =cexpr= cases. Their operands are each full =typed_expr= in the AST, and so could be anything, but here they must all be atoms. This is where I spent longest scratching my head, as it required a better understanding of continuations than I had so far developed.
+Complexity returns as we reach the =cexpr= cases. Their operands are each full =typed_expr= in the AST, and so could be anything, but in the ANF IR they must all be atoms. This is where I spent longest scratching my head, as it required a better understanding of continuations than I had so far developed.
 
 We begin with the function application case:
 
@@ -267,17 +282,28 @@ and normalise_atoms wrap = function
 Putting it together:
 #+begin_src ocaml
 fun h f g x y = f (g x) (y + 1) end ()
-(* parses to *)
+(* becomes *)
+fun h_1(f_2, g_3, x_4, y_5) =
+  let $t1 = g_3(x_4) in
+  let $t2 = y_5 + 1 in
+  return f_2($t1, $t2)
+in
+return ()
+#+end_src
+
+And in terms of ADTs:
+#+begin_src ocaml
 EFun ({name= h; params= [f; g; x; y];
        body= EApp (EApp (EVar f, EApp (EVar g, EVar x)),
                    EBinOp ('+', EVar y, EInt 1))},
   EUnit)
 (* becomes *)
 Fun ({fn= h; params= [f; g; x; y];
-      body= Let (t1, CApp (Var g, [Var x]),
-              Let (t2, CBinOp ('+', Var y, Int 1),
-                Return (CApp (Var f, [Var t1; Var t2]))))},
+      body= Let ($t1, CApp (Var g, [Var x]),
+              Let ($t2, CBinOp ('+', Var y, Int 1),
+                Return (CApp (Var f, [Var $t1; Var $t2]))))},
   Return (CAtom Unit))
+
 #+end_src
 
 
@@ -318,7 +344,7 @@ return f_1(3, 8)
 
 ** Concluding Remarks
 
-Overall, this was much more painful than I had anticipated, but I'm glad to have finally =wrap=-ped my head around continuations; perhaps papers on algebraic effects will now register as more than fancy expositions of =goto= schemes. Next I'm working on lowering my ANF-ified AST to a CFG, which I hope will be a more straightforward task.
+Overall, this was much more painful than I had anticipated, but I'm glad to have finally =wrap=-ped my head around continuations; perhaps papers on algebraic effects will now register as more than fancy expositions of =goto= schemes. Next I'm working on lowering my ANF IR to a CFG, which I hope will be a more straightforward task.
 
 ** Code
 
